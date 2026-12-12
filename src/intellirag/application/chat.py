@@ -1,17 +1,18 @@
 """Agentic RAG use case and Ollama adapter."""
 
-import os, json, urllib.request
+import os, json, urllib.request, logging
 from dotenv import load_dotenv
 from intellirag.core.models import Answer, Evidence
 from intellirag.core.nlp import deterministic_answer
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 class OllamaAgent:
     """Adapter for a local Ollama chat-completions endpoint."""
     def __init__(self, url: str | None = None):
         self.url = url or os.getenv("OLLAMA_URL", "http://localhost:11434/v1/chat/completions")
-        self.model = os.getenv("OLLAMA_MODEL", "gemma3:4b")
+        self.model = os.getenv("OLLAMA_MODEL", "gemma4:e2b")
     def synthesize(self, query: str, evidence: list[Evidence], history: list[str], style: str, rag_mode: str) -> Answer | None:
         """Run the final grounded synthesis step after the agent has gathered context."""
         if not self.url or not evidence:
@@ -33,7 +34,8 @@ Question: {query}
             req = urllib.request.Request(self.url, body, {"Content-Type":"application/json"})
             data = json.load(urllib.request.urlopen(req, timeout=30))
             return Answer(data["choices"][0]["message"]["content"], tuple(evidence), "agentic-rag", min(0.99, round(sum(e.score for e in evidence[:3]) / 2, 2)))
-        except Exception:
+        except Exception as error:
+            logger.warning("Ollama/Gemma synthesis failed; using deterministic fallback: %s", error)
             return None
 
 class ChatService:
@@ -69,6 +71,7 @@ class ChatService:
         # Agent step 4: synthesize only after tools have supplied grounded context.
         result = self.agent.synthesize(query, evidence, turns + [f"fact: {fact}" for fact in facts], style, self.rag_mode)
         if result is None:
+            logger.info("Using deterministic answer fallback for query: %s", query[:120])
             result = deterministic_answer(query, evidence)
         self.history.append(query)
         self.memory.remember_turn(session_id, "user", query)

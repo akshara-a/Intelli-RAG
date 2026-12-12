@@ -24,12 +24,16 @@ Intelli-RAG is a private document research assistant. It indexes documents into 
 The default configuration is:
 
 - Local Ollama runtime
-- Gemma model (`gemma3:4b` by default)
+- Gemma model (`gemma4:e2b` by default)
 - SQLite document, vector, memory, and fact storage
 - Pure deterministic NLP for normalization, chunking, citations, and fallback answers
 - Agentic RAG mode for query context, memory, retrieval, and synthesis
 
 No hosted model or API key is required. PostgreSQL is used for user accounts and authentication sessions; SQLite remains the local RAG store.
+
+### Demo video
+
+[Watch the Intelli-RAG demo](assets/demo-video/Demo.mp4)
 
 ### PostgreSQL setup
 
@@ -193,7 +197,7 @@ ollama list
 If needed, download Gemma:
 
 ```powershell
-ollama pull gemma3:4b
+ollama pull gemma4:e2b
 ```
 
 Copy the environment template:

@@ -1,0 +1,6 @@
+Research notes
+
+Maya Chen is the product lead for Atlas Workspace. She works at Northstar Labs.
+The pilot began in January 2026 with twelve participants.
+The strongest early request was better table extraction from uploaded reports.
+Follow-up question: explain the pilot result in one paragraph and mention the source document.

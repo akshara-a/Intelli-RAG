@@ -13,6 +13,7 @@
         --accent: #c96f4a;
         --soft: #efede7;
       }
+      [hidden] { display: none !important; }
       * {
         box-sizing: border-box;
       }
@@ -359,10 +360,14 @@
           };
         return nativeFetch(url, options);
       };
+      function renderMarkdown(text) {
+        const escaped = String(text).replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
+        return escaped.replace(/^### (.*)$/gm, "<h4>$1</h4>").replace(/^## (.*)$/gm, "<h3>$1</h3>").replace(/^# (.*)$/gm, "<h2>$1</h2>").replace(/^[-*] (.*)$/gm, "<li>$1</li>").replace(/\n{2,}/g, "<br><br>").replace(/\n/g, "<br>");
+      }
       function add(text, kind, meta = "", sources = [], confidence = null) {
         const d = document.createElement("div");
         d.className = "msg " + kind;
-        d.textContent = text;
+        d.innerHTML = renderMarkdown(text);
         if (confidence !== null) {
           const m = document.createElement("div");
           m.className = "meta";
@@ -493,6 +498,10 @@
         $("#query").value = "";
         $("#welcome").style.display = "none";
         add(q, "user");
+        const pending = document.createElement("div");
+        pending.className = "msg bot meta";
+        pending.textContent = "Thinking with your sources…";
+        $("#messages").append(pending);
         const r = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -502,6 +511,7 @@
             session_id: sessionId,
           }),
         }).then((x) => x.json());
+        pending.remove();
         add(
           r.answer,
           "bot",

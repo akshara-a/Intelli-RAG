@@ -1,6 +1,7 @@
 """HTTP composition root for the Intelli-RAG service."""
 
 from pathlib import Path
+import os
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
