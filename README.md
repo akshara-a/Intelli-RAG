@@ -1,5 +1,22 @@
 # Intelli-RAG - Chat With Your Documents
 
+## Start in one command
+
+On Windows, double-click `start.bat` or run this from PowerShell:
+
+```powershell
+.\start.bat
+```
+
+On macOS or Linux, run:
+
+```bash
+chmod +x start.sh
+./start.sh
+```
+
+The launcher creates the virtual environment, installs dependencies, creates `.env` from `.env.example` when needed, and starts the server at http://127.0.0.1:8000. Ollama must already be running locally with the configured Gemma model.
+
 ## What Intelli-RAG is
 
 Intelli-RAG is a private document research assistant. It indexes documents into SQLite, retrieves relevant passages and remembered facts, and uses local Gemma through Ollama to produce grounded answers with citations.
