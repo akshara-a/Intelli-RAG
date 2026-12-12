@@ -7,11 +7,12 @@ from pydantic import BaseModel
 from intellirag.application.chat import ChatService
 from intellirag.infrastructure.sqlite_store import SQLiteVectorStore
 from intellirag.infrastructure.memory import MemoryStore
+from intellirag.infrastructure.auth import AuthStore
 
 # Keep state local to this process; a repository adapter can replace it later.
 app = FastAPI(title="Intelli-RAG")
 # The service is initialized at startup so HTTP handlers remain thin.
-store, memory, chat = SQLiteVectorStore(), MemoryStore(), None
+store, memory, auth, chat = SQLiteVectorStore(), MemoryStore(), None, None
 ROOT = Path(__file__).parent / "web"
 
 class Question(BaseModel):
@@ -20,10 +21,33 @@ class Question(BaseModel):
     style: str = "friendly"
     session_id: str = "default"
 
+class Credentials(BaseModel):
+    """Signup or login credentials received over HTTPS."""
+    email: str
+    password: str
+
+@app.on_event("startup")
+def initialize_auth():
+    """Initialize PostgreSQL auth tables when the API starts."""
+    global auth
+    auth = AuthStore()
+
 @app.on_event("startup")
 def boot():
     """Create application services after the web process starts."""
     global chat; chat = ChatService(store, memory)
+
+@app.post("/api/auth/signup")
+def signup(credentials: Credentials):
+    """Create a PostgreSQL user account."""
+    try: return auth.signup(credentials.email, credentials.password)
+    except ValueError as error: return {"error": str(error)}
+
+@app.post("/api/auth/login")
+def login(credentials: Credentials):
+    """Authenticate a user and return an opaque session token."""
+    try: return auth.login(credentials.email, credentials.password)
+    except ValueError as error: return {"error": str(error)}
 
 @app.get("/")
 def home(): return FileResponse(ROOT / "index.html")

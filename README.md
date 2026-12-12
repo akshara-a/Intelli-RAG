@@ -29,7 +29,26 @@ The default configuration is:
 - Pure deterministic NLP for normalization, chunking, citations, and fallback answers
 - Agentic RAG mode for query context, memory, retrieval, and synthesis
 
-No hosted model or API key is required.
+No hosted model or API key is required. PostgreSQL is used for user accounts and authentication sessions; SQLite remains the local RAG store.
+
+### PostgreSQL setup
+
+Create a PostgreSQL database and set `POSTGRES_DSN` in `.env`:
+
+```env
+POSTGRES_DSN=postgresql://intellirag:intellirag@localhost:5432/intellirag
+```
+
+The API creates the `users` and `auth_sessions` tables automatically at startup.
+
+Signup and login endpoints:
+
+```text
+POST /api/auth/signup
+POST /api/auth/login
+```
+
+Both accept `{ "email": "...", "password": "..." }`. Passwords are PBKDF2-hashed and never stored as plaintext.
 
 ## Architecture
 
