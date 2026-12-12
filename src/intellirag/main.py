@@ -86,7 +86,10 @@ async def upload(file: UploadFile = File(...), user=Depends(current_user)):
     elif name.lower().endswith(".docx"):
         from io import BytesIO
         from docx import Document
-        text = "\n".join(paragraph.text for paragraph in Document(BytesIO(raw)).paragraphs)
+        document = Document(BytesIO(raw))
+        table_text = "\n".join(" | ".join(cell.text.strip() for cell in row.cells) for table in document.tables for row in table.rows)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        text = f"{text}\n\n{table_text}" if table_text else text
     else: text = raw.decode("utf-8", errors="ignore")
     chunks = store.add_document(user["id"], name, text)
     memory.ingest(user["id"], text, name)

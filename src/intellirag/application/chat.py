@@ -52,6 +52,13 @@ class ChatService:
         context_query = f"{self.history[-1]} {query}" if self.rag_mode == "agentic" and self.history and len(query.split()) < 5 else query
         # Agent step 2: call the retrieval tool exposed by the repository.
         evidence = self.repository.retrieve(context_query, owner_id, limit=8)
+        if self.rag_mode == "agentic" and context_query != query:
+            # Merge the rewritten follow-up search with the literal question so
+            # retrieval keeps both conversational context and exact user terms.
+            literal = self.repository.retrieve(query, owner_id, limit=8)
+            by_chunk = {item.chunk.id: item for item in evidence}
+            by_chunk.update({item.chunk.id: item for item in literal})
+            evidence = sorted(by_chunk.values(), key=lambda item: item.score, reverse=True)[:8]
         # Agent step 3: if retrieval is weak, broaden the search with the raw question.
         if len(evidence) < 2 and context_query != query:
             evidence = self.repository.retrieve(query, owner_id, limit=8)

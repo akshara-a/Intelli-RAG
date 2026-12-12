@@ -72,25 +72,26 @@ class SQLiteVectorStore:
 
     def add_document(self, owner_id: str, name: str, text: str) -> int:
         """Upsert a document and atomically replace all of its searchable chunks."""
+        storage_name = f"{owner_id}::{name}"
         chunks = chunk_text(name, text)
         with self._connect() as db:
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("DELETE FROM documents WHERE name=? AND owner_id=?", (name, owner_id))
-            db.execute("INSERT OR REPLACE INTO documents(name,owner_id,content) VALUES(?,?,?)", (name, owner_id, text))
+            db.execute("DELETE FROM documents WHERE name=?", (storage_name,))
+            db.execute("INSERT OR REPLACE INTO documents(name,owner_id,content) VALUES(?,?,?)", (storage_name, owner_id, text))
             for index, chunk in enumerate(chunks):
-                db.execute("INSERT INTO chunks(document,chunk_index,content,start_offset,end_offset,vector) VALUES(?,?,?,?,?,?)", (name,index,chunk.text,chunk.start,chunk.end,json.dumps(self._embed(chunk.text))))
+                db.execute("INSERT INTO chunks(document,chunk_index,content,start_offset,end_offset,vector) VALUES(?,?,?,?,?,?)", (storage_name,index,chunk.text,chunk.start,chunk.end,json.dumps(self._embed(chunk.text))))
         return len(chunks)
 
     def documents(self, owner_id: str) -> list[dict]:
         """Return persisted document previews and indexed chunk counts."""
         with self._connect() as db:
             rows = db.execute("SELECT d.name, substr(d.content,1,900) preview, count(c.id) chunks FROM documents d LEFT JOIN chunks c ON c.document=d.name WHERE d.owner_id=? GROUP BY d.name ORDER BY d.name", (owner_id,)).fetchall()
-            return [dict(row) for row in rows]
+            return [{**dict(row), "name": row["name"].split("::", 1)[-1]} for row in rows]
 
     def preview(self, owner_id: str, name: str) -> str:
         """Return the complete extracted text for a selected document."""
         with self._connect() as db:
-            row = db.execute("SELECT content FROM documents WHERE name=? AND owner_id=?", (name, owner_id)).fetchone()
+            row = db.execute("SELECT content FROM documents WHERE name=? AND owner_id=?", (f"{owner_id}::{name}", owner_id)).fetchone()
             return row["content"] if row else ""
 
     def retrieve(self, query: str, owner_id: str = '', limit: int = 8) -> list[Evidence]:
@@ -105,6 +106,7 @@ class SQLiteVectorStore:
             lexical = 1 / (1 + abs(float(row["lexical"]))) if "lexical" in row.keys() else 0
             semantic = max(0.0, self._cosine(query_vector, json.loads(row["vector"])))
             score = 0.65 * semantic + 0.35 * lexical
-            chunk = Chunk(f"{row['document']}:{row['chunk_index']}", row["document"], row["content"], row["start_offset"], row["end_offset"])
+            display_name = row["document"].split("::", 1)[-1]
+            chunk = Chunk(f"{row['document']}:{row['chunk_index']}", display_name, row["content"], row["start_offset"], row["end_offset"])
             scored.append(Evidence(chunk, round(score, 4), tuple(normalize(query))))
         return sorted(scored, key=lambda item: item.score, reverse=True)[:limit]
