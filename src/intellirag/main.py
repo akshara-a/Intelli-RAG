@@ -83,6 +83,29 @@ async def upload(file: UploadFile = File(...), user=Depends(current_user)):
         from io import BytesIO
         from pypdf import PdfReader
         text = "\n\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(raw)).pages)
+        try:
+            import pdfplumber
+            tables = []
+            with pdfplumber.open(BytesIO(raw)) as pdf:
+                for page in pdf.pages:
+                    for table in page.extract_tables() or []:
+                        tables.extend(" | ".join(cell or "" for cell in row) for row in table)
+            if tables: text += "\n\n" + "\n".join(tables)
+        except (ImportError, Exception):
+            pass
+        # Optional OCR is used only when normal PDF text extraction is empty.
+        if not text.strip():
+            try:
+                import fitz, pytesseract
+                from PIL import Image
+                from io import BytesIO as ImageBytes
+                pages = []
+                for page in fitz.open(stream=raw, filetype="pdf"):
+                    image = Image.open(ImageBytes(page.get_pixmap(matrix=fitz.Matrix(2, 2)).tobytes("png")))
+                    pages.append(pytesseract.image_to_string(image))
+                text = "\n\n".join(pages)
+            except (ImportError, Exception):
+                text = ""
     elif name.lower().endswith(".docx"):
         from io import BytesIO
         from docx import Document
@@ -90,6 +113,20 @@ async def upload(file: UploadFile = File(...), user=Depends(current_user)):
         table_text = "\n".join(" | ".join(cell.text.strip() for cell in row.cells) for table in document.tables for row in table.rows)
         text = "\n".join(paragraph.text for paragraph in document.paragraphs)
         text = f"{text}\n\n{table_text}" if table_text else text
+        # Read embedded image text when optional OCR dependencies are available.
+        try:
+            import pytesseract
+            from PIL import Image
+            from io import BytesIO as ImageBytes
+            image_text = []
+            for image_part in document.part._rels.values():
+                target = getattr(image_part, "target_part", None)
+                blob = getattr(target, "blob", None)
+                if blob:
+                    image_text.append(pytesseract.image_to_string(Image.open(ImageBytes(blob))))
+            if image_text: text += "\n\n" + "\n".join(image_text)
+        except (ImportError, Exception):
+            pass
     else: text = raw.decode("utf-8", errors="ignore")
     chunks = store.add_document(user["id"], name, text)
     memory.ingest(user["id"], text, name)

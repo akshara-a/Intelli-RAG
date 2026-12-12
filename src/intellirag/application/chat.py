@@ -56,9 +56,13 @@ class ChatService:
             # Merge the rewritten follow-up search with the literal question so
             # retrieval keeps both conversational context and exact user terms.
             literal = self.repository.retrieve(query, owner_id, limit=8)
-            by_chunk = {item.chunk.id: item for item in evidence}
-            by_chunk.update({item.chunk.id: item for item in literal})
-            evidence = sorted(by_chunk.values(), key=lambda item: item.score, reverse=True)[:8]
+            # Reciprocal-rank fusion reduces dependence on either query rewrite
+            # and keeps both exact matches and contextual matches in the pool.
+            fused = {}
+            for ranking in (evidence, literal):
+                for rank, item in enumerate(ranking, start=1):
+                    fused[item.chunk.id] = (item, fused.get(item.chunk.id, (item, 0))[1] + 1 / (60 + rank))
+            evidence = [item for item, _ in sorted(fused.values(), key=lambda pair: pair[1], reverse=True)[:8]]
         # Agent step 3: if retrieval is weak, broaden the search with the raw question.
         if len(evidence) < 2 and context_query != query:
             evidence = self.repository.retrieve(query, owner_id, limit=8)
