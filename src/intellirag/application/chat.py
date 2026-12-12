@@ -1,0 +1,65 @@
+"""Agentic RAG use case and Ollama adapter."""
+
+import os, json, urllib.request
+from dotenv import load_dotenv
+from intellirag.core.models import Answer, Evidence
+from intellirag.core.nlp import deterministic_answer
+
+load_dotenv()
+
+class OllamaAgent:
+    """Adapter for a local Ollama chat-completions endpoint."""
+    def __init__(self, url: str | None = None):
+        self.url = url or os.getenv("OLLAMA_URL", "http://localhost:11434/v1/chat/completions")
+        self.model = os.getenv("OLLAMA_MODEL", "gemma3:4b")
+    def synthesize(self, query: str, evidence: list[Evidence], history: list[str], style: str, rag_mode: str) -> Answer | None:
+        """Run the final grounded synthesis step after the agent has gathered context."""
+        if not self.url or not evidence:
+            return None
+        context = "\n\n".join(f"SOURCE {i+1} [{e.chunk.document}:{e.chunk.start}-{e.chunk.end}]\n{e.chunk.text}" for i, e in enumerate(evidence))
+        voice = {"friendly":"warm and clear", "concise":"brief and direct", "analytical":"structured and evidence-focused", "executive":"decision-oriented"}.get(style, "clear and helpful")
+        process = "Use the retrieved sources directly." if rag_mode == "traditional" else "Reason over the retrieved sources and memory, but do not reveal private chain-of-thought."
+        prompt = f"""You are the answer synthesizer in an Intelli-RAG system.
+Answer only from the sources. If the sources do not support the answer, say so.
+Use a {voice} tone. Format with Markdown headings or bullets when useful.
+Cite claims inline using [document:start-end]. Do not invent citations.
+{process}
+Previous conversation: {history[-4:]}
+Question: {query}
+
+{context}"""
+        body = json.dumps({"model":self.model,"temperature":0.2,"messages":[{"role":"system","content":"You are a grounded document research assistant."},{"role":"user","content":prompt}]}).encode()
+        try:
+            req = urllib.request.Request(self.url, body, {"Content-Type":"application/json"})
+            data = json.load(urllib.request.urlopen(req, timeout=30))
+            return Answer(data["choices"][0]["message"]["content"], tuple(evidence), "agentic-rag", min(0.99, round(sum(e.score for e in evidence[:3]) / 2, 2)))
+        except Exception:
+            return None
+
+class ChatService:
+    """Application use case coordinating retrieval and optional generation."""
+    def __init__(self, repository, memory):
+        self.repository, self.memory, self.agent = repository, memory, OllamaAgent()
+        self.history: list[str] = []
+        self.rag_mode = os.getenv("RAG_MODE", "agentic").lower()
+    def ask(self, query: str, style: str = "friendly", session_id: str = "default") -> Answer:
+        """Retrieve context first, then use the model adapter or safe fallback."""
+        # Both response paths share retrieval, so citations are always available.
+        # Retrieval is always performed first so every response has inspectable evidence.
+        # Short follow-ups inherit the most recent topic without changing the visible question.
+        # Agent step 1: rewrite short follow-ups against the active conversation topic.
+        turns, facts = self.memory.context(session_id, query) if self.rag_mode == "agentic" else ([], [])
+        context_query = f"{self.history[-1]} {query}" if self.rag_mode == "agentic" and self.history and len(query.split()) < 5 else query
+        # Agent step 2: call the retrieval tool exposed by the repository.
+        evidence = self.repository.retrieve(context_query, limit=8)
+        # Agent step 3: if retrieval is weak, broaden the search with the raw question.
+        if len(evidence) < 2 and context_query != query:
+            evidence = self.repository.retrieve(query, limit=8)
+        # Agent step 4: synthesize only after tools have supplied grounded context.
+        result = self.agent.synthesize(query, evidence, turns + [f"fact: {fact}" for fact in facts], style, self.rag_mode)
+        if result is None:
+            result = deterministic_answer(query, evidence)
+        self.history.append(query)
+        self.memory.remember_turn(session_id, "user", query)
+        self.memory.remember_turn(session_id, "assistant", result.text)
+        return result
