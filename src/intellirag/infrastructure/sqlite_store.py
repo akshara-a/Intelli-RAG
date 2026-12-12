@@ -37,7 +37,7 @@ class SQLiteVectorStore:
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS documents(
-                    name TEXT PRIMARY KEY, content TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                    name TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE IF NOT EXISTS chunks(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, document TEXT NOT NULL REFERENCES documents(name) ON DELETE CASCADE,
@@ -52,6 +52,9 @@ class SQLiteVectorStore:
                     INSERT INTO chunks_fts(chunks_fts,rowid,content,document) VALUES('delete',old.id,old.content,old.document);
                 END;
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
+            if "owner_id" not in columns:
+                db.execute("ALTER TABLE documents ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
 
     def _embed(self, text: str) -> list[float]:
         """Create a deterministic hashed n-gram vector with no network dependency."""
@@ -67,36 +70,36 @@ class SQLiteVectorStore:
         """Return cosine similarity for normalized vectors."""
         return sum(a * b for a, b in zip(left, right))
 
-    def add_document(self, name: str, text: str) -> int:
+    def add_document(self, owner_id: str, name: str, text: str) -> int:
         """Upsert a document and atomically replace all of its searchable chunks."""
         chunks = chunk_text(name, text)
         with self._connect() as db:
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("DELETE FROM documents WHERE name=?", (name,))
-            db.execute("INSERT INTO documents(name,content) VALUES(?,?)", (name, text))
+            db.execute("DELETE FROM documents WHERE name=? AND owner_id=?", (name, owner_id))
+            db.execute("INSERT OR REPLACE INTO documents(name,owner_id,content) VALUES(?,?,?)", (name, owner_id, text))
             for index, chunk in enumerate(chunks):
                 db.execute("INSERT INTO chunks(document,chunk_index,content,start_offset,end_offset,vector) VALUES(?,?,?,?,?,?)", (name,index,chunk.text,chunk.start,chunk.end,json.dumps(self._embed(chunk.text))))
         return len(chunks)
 
-    def documents(self) -> list[dict]:
+    def documents(self, owner_id: str) -> list[dict]:
         """Return persisted document previews and indexed chunk counts."""
         with self._connect() as db:
-            rows = db.execute("SELECT d.name, substr(d.content,1,900) preview, count(c.id) chunks FROM documents d LEFT JOIN chunks c ON c.document=d.name GROUP BY d.name ORDER BY d.name").fetchall()
+            rows = db.execute("SELECT d.name, substr(d.content,1,900) preview, count(c.id) chunks FROM documents d LEFT JOIN chunks c ON c.document=d.name WHERE d.owner_id=? GROUP BY d.name ORDER BY d.name", (owner_id,)).fetchall()
             return [dict(row) for row in rows]
 
-    def preview(self, name: str) -> str:
+    def preview(self, owner_id: str, name: str) -> str:
         """Return the complete extracted text for a selected document."""
         with self._connect() as db:
-            row = db.execute("SELECT content FROM documents WHERE name=?", (name,)).fetchone()
+            row = db.execute("SELECT content FROM documents WHERE name=? AND owner_id=?", (name, owner_id)).fetchone()
             return row["content"] if row else ""
 
-    def retrieve(self, query: str, limit: int = 8) -> list[Evidence]:
+    def retrieve(self, query: str, owner_id: str = '', limit: int = 8) -> list[Evidence]:
         """Combine FTS5 rank and vector similarity into a relevance score."""
         query_vector = self._embed(query)
         with self._connect() as db:
-            rows = db.execute("SELECT c.*, bm25(chunks_fts) AS lexical FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid WHERE chunks_fts MATCH ? ORDER BY lexical LIMIT 40", (" OR ".join(re.findall(r"[A-Za-z0-9]+", query)),)).fetchall()
+            rows = db.execute("SELECT c.*, bm25(chunks_fts) AS lexical FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN documents d ON d.name=c.document WHERE d.owner_id=? AND chunks_fts MATCH ? ORDER BY lexical LIMIT 40", (owner_id, " OR ".join(re.findall(r"[A-Za-z0-9]+", query)))).fetchall()
             if not rows:
-                rows = db.execute("SELECT * FROM chunks ORDER BY id DESC LIMIT 40").fetchall()
+                rows = db.execute("SELECT c.* FROM chunks c JOIN documents d ON d.name=c.document WHERE d.owner_id=? ORDER BY c.id DESC LIMIT 40", (owner_id,)).fetchall()
         scored = []
         for row in rows:
             lexical = 1 / (1 + abs(float(row["lexical"]))) if "lexical" in row.keys() else 0

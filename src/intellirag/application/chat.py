@@ -42,7 +42,7 @@ class ChatService:
         self.repository, self.memory, self.agent = repository, memory, OllamaAgent()
         self.history: list[str] = []
         self.rag_mode = os.getenv("RAG_MODE", "agentic").lower()
-    def ask(self, query: str, style: str = "friendly", session_id: str = "default") -> Answer:
+    def ask(self, query: str, style: str = "friendly", session_id: str = "default", owner_id: str = "") -> Answer:
         """Retrieve context first, then use the model adapter or safe fallback."""
         # Both response paths share retrieval, so citations are always available.
         # Retrieval is always performed first so every response has inspectable evidence.
@@ -51,10 +51,10 @@ class ChatService:
         turns, facts = self.memory.context(session_id, query) if self.rag_mode == "agentic" else ([], [])
         context_query = f"{self.history[-1]} {query}" if self.rag_mode == "agentic" and self.history and len(query.split()) < 5 else query
         # Agent step 2: call the retrieval tool exposed by the repository.
-        evidence = self.repository.retrieve(context_query, limit=8)
+        evidence = self.repository.retrieve(context_query, owner_id, limit=8)
         # Agent step 3: if retrieval is weak, broaden the search with the raw question.
         if len(evidence) < 2 and context_query != query:
-            evidence = self.repository.retrieve(query, limit=8)
+            evidence = self.repository.retrieve(query, owner_id, limit=8)
         # Agent step 4: synthesize only after tools have supplied grounded context.
         result = self.agent.synthesize(query, evidence, turns + [f"fact: {fact}" for fact in facts], style, self.rag_mode)
         if result is None:

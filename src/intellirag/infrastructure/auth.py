@@ -65,3 +65,19 @@ class AuthStore:
             expires = datetime.now(timezone.utc) + timedelta(days=7)
             db.execute("INSERT INTO auth_sessions(token_hash,user_id,expires_at) VALUES(%s,%s,%s)", (hashlib.sha256(token.encode()).hexdigest(), row[0], expires))
         return {"user_id": str(row[0]), "token": token}
+
+    def user_for_token(self, token: str | None) -> dict | None:
+        """Return the authenticated user for a live opaque bearer token."""
+        if not token:
+            return None
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        with self._connect() as db:
+            row = db.execute("""SELECT u.id, u.email FROM auth_sessions s JOIN users u ON u.id=s.user_id
+                WHERE s.token_hash=%s AND s.expires_at>NOW()""", (token_hash,)).fetchone()
+        return {"id": str(row[0]), "email": row[1]} if row else None
+
+    def revoke(self, token: str | None) -> None:
+        """Revoke one session without exposing or storing its plaintext token."""
+        if token:
+            with self._connect() as db:
+                db.execute("DELETE FROM auth_sessions WHERE token_hash=%s", (hashlib.sha256(token.encode()).hexdigest(),))

@@ -90,7 +90,8 @@ class MemoryStore:
         with self._connect() as db:
             turns = db.execute("SELECT role,content FROM memory_turns WHERE session_id=? ORDER BY id DESC LIMIT 8", (session_id,)).fetchall()
             # Document facts use the shared default scope; conversation facts use the active session.
-            facts = db.execute("SELECT e.canonical,f.predicate,f.object FROM facts f JOIN entities e ON e.id=f.subject_id WHERE f.session_id IN (?, 'default') ORDER BY f.id DESC LIMIT 50", (session_id,)).fetchall()
+            owner_scope = session_id.split(":", 1)[0]
+            facts = db.execute("SELECT e.canonical,f.predicate,f.object FROM facts f JOIN entities e ON e.id=f.subject_id WHERE f.session_id IN (?, ?) ORDER BY f.id DESC LIMIT 50", (session_id, owner_scope)).fetchall()
         fact_lines = [f"{row['canonical']} {row['predicate']} {row['object']}" for row in facts]
         relevant = [fact for fact in fact_lines if not terms or terms & set(re.findall(r"[a-z0-9]+", fact.lower()))][:limit]
         return [f"{row['role']}: {row['content']}" for row in reversed(turns)], relevant
