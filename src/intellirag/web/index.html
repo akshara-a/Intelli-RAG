@@ -424,15 +424,16 @@
         e.preventDefault();
         $("#auth-error").textContent = "";
         try {
-          const r = await fetch(`/api/auth/${authMode}`, {
+          const response = await fetch(`/api/auth/${authMode}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               email: $("#auth-email").value.trim(),
               password: $("#auth-password").value,
             }),
-          }).then((x) => x.json());
-          if (r.error) throw Error(r.error);
+          });
+          const r = await response.json();
+          if (!response.ok || r.error || !r.token) throw Error(r.error || r.detail || "Authentication failed");
           localStorage.setItem("intellirag-token", r.token);
           showApp($("#auth-email").value.trim());
         } catch (error) {
