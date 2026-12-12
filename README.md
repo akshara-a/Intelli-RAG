@@ -31,6 +31,84 @@ The default configuration is:
 
 No hosted model or API key is required.
 
+## Architecture
+
+The system uses clean architecture with the model and transport details kept at the edges:
+
+```text
+Web UI
+  ↓
+FastAPI composition root
+  ↓
+ChatService application use case
+  ├── RetrievalPort → SQLiteVectorStore
+  ├── MemoryStore → turns, facts, and entities
+  └── OllamaAgent → local Gemma synthesis
+  ↓
+Domain NLP → normalization, chunking, citations, deterministic fallback
+```
+
+The deterministic core does not call Ollama or the network. The application layer coordinates retrieval, memory, and synthesis. Infrastructure owns SQLite and the Ollama HTTP adapter.
+
+## Key decisions
+
+### Local-first inference
+
+Gemma runs through Ollama on the user's machine. This keeps document content local, avoids API keys, removes hosted-provider dependency, and makes the product reproducible for development.
+
+### SQLite as the RAG store
+
+SQLite stores documents, chunks, FTS5 indexes, vectors, conversation turns, extracted facts, and entities in one portable database. This keeps setup simple while still providing durable retrieval and inspectable data.
+
+### Hybrid retrieval
+
+Retrieval combines SQLite FTS5 lexical matching with cosine similarity over stored hashed n-gram vectors. Lexical search handles exact names and terms well; the vector component provides tolerance for related wording without adding another service.
+
+### Grounded answers by default
+
+Gemma receives retrieved passages and memory context, not the entire database. Answers include source offsets and the UI makes supporting passages clickable. If Ollama is unavailable, the deterministic fallback still returns a grounded extractive response.
+
+### Explicit RAG modes
+
+`RAG_MODE=agentic` is the default. It uses follow-up resolution, conversation memory, fact memory, entity normalization, retrieval broadening, and synthesis. `RAG_MODE=traditional` performs a simpler one-pass retrieval followed by Gemma synthesis.
+
+## Trade-offs
+
+- SQLite is easy to run and inspect, but it is not the best choice for very large multi-tenant workloads.
+- Local Gemma improves privacy and cost, but a larger hosted model may produce stronger reasoning.
+- Hashed local vectors require no embedding service, but they are less semantically capable than learned embedding models.
+- Persistent memory improves follow-up questions, but it requires explicit session management and retention policies in a production deployment.
+- The deterministic fact extractor favors precision over recall and intentionally recognizes a limited set of explicit sentence patterns.
+
+## Intentionally omitted
+
+The first version does not include the following production features:
+
+- User signup, login, and account-level authorization
+- PDF/DOCX layout-aware parsing and table extraction
+- Background ingestion jobs for very large files
+- Multi-process database locking and horizontal scaling
+- Automatic deletion and retention policies exposed in the UI
+- Learned embedding generation and cross-encoder reranking
+- Full entity knowledge graphs and human-reviewed fact corrections
+
+These are omitted to keep the first version local, inspectable, and runnable with one command. They should be added before handling sensitive multi-user production traffic.
+
+## Biggest risks
+
+1. Retrieval quality may be insufficient for long, highly technical, or table-heavy documents.
+2. Local model quality depends on the installed Gemma variant and available hardware.
+3. Memory can retain sensitive facts unless session deletion and retention controls are added.
+4. SQLite is not sufficient by itself for strict tenant isolation or large-scale concurrent workloads.
+
+## Decision I would defend most strongly
+
+I would defend the local-first, evidence-first design: every answer is constrained by retrieved document context and exposes its sources, while Gemma runs locally through Ollama. For document decisions, a slightly less fluent answer with inspectable evidence is safer and more useful than a polished answer that cannot show where it came from. This choice also makes privacy, cost, and reproducibility explicit product properties rather than afterthoughts.
+
+## AI development notes
+
+AI tools were used for implementation assistance, but the product architecture, retrieval boundaries, prompt rules, and fallback behavior were reviewed in the repository. A key failure caught during development was treating the first retrieved sentence as the answer; this produced poor responses when the relevant detail appeared later in a chunk. The fallback was changed to rank query-relevant sentences across multiple evidence chunks and preserve citations.
+
 ## Process flow
 
 ```text
