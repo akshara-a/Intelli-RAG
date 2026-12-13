@@ -37,7 +37,8 @@ class SQLiteVectorStore:
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS documents(
-                    name TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                    name TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '', content TEXT NOT NULL,
+                    ingestion_version INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE IF NOT EXISTS chunks(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, document TEXT NOT NULL REFERENCES documents(name) ON DELETE CASCADE,
@@ -55,6 +56,8 @@ class SQLiteVectorStore:
             columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
             if "owner_id" not in columns:
                 db.execute("ALTER TABLE documents ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
+            if "ingestion_version" not in columns:
+                db.execute("ALTER TABLE documents ADD COLUMN ingestion_version INTEGER NOT NULL DEFAULT 1")
 
     def _embed(self, text: str) -> list[float]:
         """Create a deterministic hashed n-gram vector with no network dependency."""
@@ -76,8 +79,10 @@ class SQLiteVectorStore:
         chunks = chunk_text(name, text)
         with self._connect() as db:
             db.execute("PRAGMA foreign_keys=ON")
+            previous = db.execute("SELECT ingestion_version FROM documents WHERE name=?", (storage_name,)).fetchone()
+            version = (previous[0] + 1) if previous else 1
             db.execute("DELETE FROM documents WHERE name=?", (storage_name,))
-            db.execute("INSERT OR REPLACE INTO documents(name,owner_id,content) VALUES(?,?,?)", (storage_name, owner_id, text))
+            db.execute("INSERT OR REPLACE INTO documents(name,owner_id,content,ingestion_version) VALUES(?,?,?,?)", (storage_name, owner_id, text, version))
             for index, chunk in enumerate(chunks):
                 db.execute("INSERT INTO chunks(document,chunk_index,content,start_offset,end_offset,vector) VALUES(?,?,?,?,?,?)", (storage_name,index,chunk.text,chunk.start,chunk.end,json.dumps(self._embed(chunk.text))))
         return len(chunks)
@@ -95,18 +100,26 @@ class SQLiteVectorStore:
             return row["content"] if row else ""
 
     def retrieve(self, query: str, owner_id: str = '', limit: int = 8) -> list[Evidence]:
-        """Combine FTS5 rank and vector similarity into a relevance score."""
+        """Fuse calibrated lexical and dense rankings without stale chunks."""
         query_vector = self._embed(query)
+        terms = " OR ".join(re.findall(r"[A-Za-z0-9]+", query))
         with self._connect() as db:
-            rows = db.execute("SELECT c.*, bm25(chunks_fts) AS lexical FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN documents d ON d.name=c.document WHERE d.owner_id=? AND chunks_fts MATCH ? ORDER BY lexical LIMIT 40", (owner_id, " OR ".join(re.findall(r"[A-Za-z0-9]+", query)))).fetchall()
-            if not rows:
-                rows = db.execute("SELECT c.* FROM chunks c JOIN documents d ON d.name=c.document WHERE d.owner_id=? ORDER BY c.id DESC LIMIT 40", (owner_id,)).fetchall()
+            lexical_rows = db.execute("SELECT c.*, bm25(chunks_fts) AS lexical FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN documents d ON d.name=c.document WHERE d.owner_id=? AND chunks_fts MATCH ? ORDER BY lexical LIMIT 40", (owner_id, terms)).fetchall() if terms else []
+            dense_rows = db.execute("SELECT c.* FROM chunks c JOIN documents d ON d.name=c.document WHERE d.owner_id=?", (owner_id,)).fetchall()
+        dense_rows = sorted(dense_rows, key=lambda row: self._cosine(query_vector, json.loads(row["vector"])), reverse=True)[:40]
+        lexical_weight = float(os.getenv("LEXICAL_RRF_WEIGHT", "0.35"))
+        dense_weight = float(os.getenv("DENSE_RRF_WEIGHT", "0.65"))
+        fused = {}
+        for rank, row in enumerate(lexical_rows, start=1):
+            fused[row["id"]] = [row, lexical_weight / (60 + rank)]
+        for rank, row in enumerate(dense_rows, start=1):
+            entry = fused.setdefault(row["id"], [row, 0.0])
+            entry[1] += dense_weight / (60 + rank)
         scored = []
-        for row in rows:
-            lexical = 1 / (1 + abs(float(row["lexical"]))) if "lexical" in row.keys() else 0
-            semantic = max(0.0, self._cosine(query_vector, json.loads(row["vector"])))
-            score = 0.65 * semantic + 0.35 * lexical
+        max_score = max((entry[1] for entry in fused.values()), default=1.0)
+        for row, raw_score in sorted(fused.values(), key=lambda entry: entry[1], reverse=True)[:limit]:
+            score = raw_score / max_score
             display_name = row["document"].split("::", 1)[-1]
             chunk = Chunk(f"{row['document']}:{row['chunk_index']}", display_name, row["content"], row["start_offset"], row["end_offset"])
             scored.append(Evidence(chunk, round(score, 4), tuple(normalize(query))))
-        return sorted(scored, key=lambda item: item.score, reverse=True)[:limit]
+        return scored

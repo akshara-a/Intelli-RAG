@@ -98,7 +98,14 @@ SQLite stores documents, chunks, FTS5 indexes, vectors, conversation turns, extr
 
 ### Hybrid retrieval
 
-Retrieval combines SQLite FTS5 lexical matching with cosine similarity over stored hashed n-gram vectors. Lexical search handles exact names and terms well; the vector component provides tolerance for related wording without adding another service.
+Retrieval combines SQLite FTS5 lexical matching with cosine similarity over stored hashed n-gram vectors. Lexical search handles exact names and terms well; the vector component provides tolerance for related wording without adding another service. Each query now builds separate lexical and dense rankings, applies weighted reciprocal-rank fusion, and normalizes the final score per query. Document ingestion versions are incremented on replacement so only the current document row and its chunks participate in retrieval.
+
+The default fusion weights are configurable without code changes:
+
+```env
+LEXICAL_RRF_WEIGHT=0.35
+DENSE_RRF_WEIGHT=0.65
+```
 
 ### Grounded answers by default
 
